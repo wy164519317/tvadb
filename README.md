@@ -16,7 +16,6 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-iOS%2017%2B-1677F7">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-5.0-1677F7">
   <img alt="UI" src="https://img.shields.io/badge/UI-SwiftUI-00A8E0">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1-0647B3">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-00A8E0"></a>
 </p>
 
@@ -100,7 +99,6 @@ Android 11+ 配对链路、常见 APKS/APKM/XAPK 安装路径、ADB 鼠标和录
 | 项目 | 值 |
 | --- | --- |
 | Bundle ID | `com.tvadb.ios` |
-| App 版本 | `1.1 (2)` |
 | 最低系统 | iOS 17.0 |
 | Swift | 5.0 |
 

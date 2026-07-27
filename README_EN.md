@@ -16,7 +16,6 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-iOS%2017%2B-1677F7">
   <img alt="Swift" src="https://img.shields.io/badge/Swift-5.0-1677F7">
   <img alt="UI" src="https://img.shields.io/badge/UI-SwiftUI-00A8E0">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1-0647B3">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-00A8E0"></a>
 </p>
 
@@ -100,7 +99,6 @@ Current configuration:
 | Item | Value |
 | --- | --- |
 | Bundle ID | `com.tvadb.ios` |
-| App version | `1.1 (2)` |
 | Minimum OS | iOS 17.0 |
 | Swift | 5.0 |
 
