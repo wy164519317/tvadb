@@ -1,4 +1,6 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
 
 enum TVADBTheme {
     // A single cool spectrum keeps TVADB recognisable without the generic
@@ -44,6 +46,123 @@ struct TVADBPanel<Content: View>: View {
                     .strokeBorder(TVADBTheme.accent.opacity(0.10), lineWidth: 0.8)
             }
             .shadow(color: TVADBTheme.deepBlue.opacity(0.07), radius: 16, y: 7)
+    }
+}
+
+struct TVADBBlockingProgressOverlay: View {
+    let message: String
+    var progress: Double?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.12)
+
+            TVADBPanel {
+                VStack(spacing: 13) {
+                    if let progress {
+                        ProgressView(value: progress)
+                            .frame(width: 128)
+                    } else {
+                        ProgressView()
+                            .controlSize(.large)
+                    }
+                    Text(message)
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                }
+                .frame(minWidth: 190)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+            }
+            .padding(32)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(message))
+        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+    }
+}
+
+/// Uses UIKit's document-picker import path instead of SwiftUI's
+/// `fileImporter`. `asCopy: true` asks Files/iCloud/third-party providers to
+/// finish downloading and copy the selected items locally before the delegate
+/// callback fires.
+struct TVADBFileImportPicker: UIViewControllerRepresentable {
+    let contentTypes: [UTType]
+    let allowsMultipleSelection: Bool
+    let onPick: ([URL]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(
+        context: Context
+    ) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: contentTypes,
+            asCopy: true
+        )
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(
+        _ uiViewController: UIDocumentPickerViewController,
+        context: Context
+    ) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: ([URL]) -> Void
+        private let onCancel: () -> Void
+
+        init(
+            onPick: @escaping ([URL]) -> Void,
+            onCancel: @escaping () -> Void
+        ) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(
+            _ controller: UIDocumentPickerViewController,
+            didPickDocumentsAt urls: [URL]
+        ) {
+            guard !urls.isEmpty else {
+                onCancel()
+                return
+            }
+            onPick(urls)
+        }
+
+        func documentPickerWasCancelled(
+            _ controller: UIDocumentPickerViewController
+        ) {
+            onCancel()
+        }
+    }
+}
+
+struct TVADBInstallPackagePicker: View {
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        TVADBFileImportPicker(
+            contentTypes: [.data],
+            allowsMultipleSelection: false,
+            onPick: { urls in
+                guard let url = urls.first else {
+                    onCancel()
+                    return
+                }
+                onPick(url)
+            },
+            onCancel: onCancel
+        )
     }
 }
 

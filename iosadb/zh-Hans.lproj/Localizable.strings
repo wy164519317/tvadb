@@ -184,6 +184,7 @@
 "error.select_upload_file" = "选择上传文件失败";
 "error.select_install_package" = "选择安装包失败";
 "error.select_supported_install_package" = "请选择 APK、APKS、XAPK 或 APKM 安装包";
+"error.operation_in_progress" = "请等待当前操作完成";
 "error.save_downloaded_file" = "保存下载文件失败";
 "error.select_file" = "选择文件失败";
 "error.read_local_files" = "读取本地文件失败";
@@ -385,6 +386,8 @@
 "text.prepare_download_chunk" = "准备下载分块";
 "text.prepare_upload" = "准备上传";
 "text.preparing_upload" = "正在准备上传…";
+"text.preparing_install_package" = "正在读取安装包…";
+"text.installing_apk" = "正在安装 APK…";
 "text.processing_value" = "正在处理 %@…";
 "text.received_an_empty_tcp_packet" = "收到空 TCP 数据包";
 "text.received_data_for_a_different_adb_stream" = "收到其他 ADB stream 的数据";

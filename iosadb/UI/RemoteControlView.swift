@@ -126,10 +126,13 @@ struct RemoteControlView: View {
                 switch controlMode {
                 case .screen:
                     model.ensureMousePreview()
+                    televisionSize =
+                        await model.prepareTouchscreenControl()
+                    guard !Task.isCancelled,
+                          configurationID == mouseConfigurationID else {
+                        return
+                    }
                     if liveScreenControlMode == .mouse {
-                        await prepareMouse()
-                    } else {
-                        televisionSize = await model.prepareTouchscreenControl()
                         resetMousePosition()
                     }
                     androidScreenRotation =
@@ -1320,7 +1323,6 @@ struct RemoteControlView: View {
             liveScreenTouchStart = nil
             androidScreenRotation =
                 currentRotation ?? previousRotation
-            await model.synchronizeMousePosition(mappedPosition)
         }
     }
 
@@ -1759,13 +1761,12 @@ struct RemoteControlView: View {
             let point = mousePosition
             feedbackToken += 1
             Task {
-                if model.mouseDragActive {
-                    await model.setMouseDragActive(false)
-                }
                 if isDoubleTap {
-                    await model.doubleClickMouse(at: point)
+                    await model.tapTouchscreen(at: point)
+                    try? await Task.sleep(for: .milliseconds(120))
+                    await model.tapTouchscreen(at: point)
                 } else {
-                    await model.clickMouse(at: point)
+                    await model.tapTouchscreen(at: point)
                 }
             }
         case .touch:
@@ -1817,10 +1818,8 @@ struct RemoteControlView: View {
             }
             liveScreenLastPanLocation = location
         case .ended:
-            if liveScreenControlMode == .mouse {
-                let point = mousePosition
-                Task { await model.moveMouse(to: point) }
-            } else if let start = liveScreenTouchStart,
+            if liveScreenControlMode == .touch,
+               let start = liveScreenTouchStart,
                       let end = liveScreenPoint(
                         for: location,
                         in: displayRect,
@@ -1961,7 +1960,6 @@ struct RemoteControlView: View {
                 max(sourceSize.height - 1, 0)
             )
         )
-        dispatchMouseMoveIfNeeded()
     }
 
     private func clearLiveScreenLongDragState() {
@@ -1979,8 +1977,22 @@ struct RemoteControlView: View {
 
         switch liveScreenControlMode {
         case .mouse:
+            let centerX = min(
+                max(mousePosition.x, 0),
+                max(sourceSize.width - 1, 0)
+            )
+            let startY = translationY < 0
+                ? sourceSize.height * 0.72
+                : sourceSize.height * 0.28
+            let endY = translationY < 0
+                ? sourceSize.height * 0.28
+                : sourceSize.height * 0.72
             Task {
-                await model.scrollMouse(amount: translationY < 0 ? 1 : -1)
+                await model.swipeTouchscreen(
+                    from: CGPoint(x: centerX, y: startY),
+                    to: CGPoint(x: centerX, y: endY),
+                    durationMilliseconds: 320
+                )
             }
         case .touch:
             let centerX = sourceSize.width / 2

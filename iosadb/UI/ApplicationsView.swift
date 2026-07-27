@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ApplicationsView: View {
     private enum Filter: CaseIterable {
@@ -23,6 +22,8 @@ struct ApplicationsView: View {
     @State private var showPackagePicker = false
     @State private var selectedPackageURL: URL?
     @State private var inspection: APKInspection?
+    @State private var isPreparingInstallPackage = false
+    @State private var isInstallingSelectedPackage = false
     @State private var exportItem: FileExportItem?
     @State private var exportCleanupURL: URL?
 
@@ -81,18 +82,28 @@ struct ApplicationsView: View {
             }
             .listStyle(.insetGrouped)
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first, isPackageURL(url) else { return false }
-                selectedPackageURL = url
-                Task {
-                    if let result = await model.inspectAPK(url: url) {
-                        inspection = result
-                    }
+                guard urls.count == 1,
+                      let url = urls.first,
+                      AppModel.isSupportedInstallPackage(url) else {
+                    return false
                 }
+                selectInstallPackage(url)
                 return true
             }
             .contentMargins(.bottom, 72, for: .scrollContent)
+            .safeAreaInset(edge: .bottom) {
+                if model.isBusy {
+                    operationBar
+                }
+            }
             .overlay {
-                if filteredApps.isEmpty, !model.isBusy {
+                if isPreparingInstallPackage
+                    || isInstallingSelectedPackage {
+                    TVADBBlockingProgressOverlay(
+                        message: installPackageOperationText,
+                        progress: model.progress
+                    )
+                } else if filteredApps.isEmpty, !model.isBusy {
                     ContentUnavailableView.search(text: query)
                 }
             }
@@ -111,41 +122,28 @@ struct ApplicationsView: View {
                     .disabled(model.isBusy)
                 }
             }
-            .fileImporter(
-                isPresented: $showPackagePicker,
-                // Some Files providers expose APK files as generic items on a
-                // physical device instead of preserving our custom UTI.
-                // Accept the item here, then validate its extension ourselves.
-                allowedContentTypes: [.item]
-            ) { result in
-                switch result {
-                case .success(let url):
-                    guard isPackageURL(url) else {
-                        model.errorMessage = L10n.string("error.select_supported_install_package")
+            .fullScreenCover(isPresented: $showPackagePicker) {
+                TVADBInstallPackagePicker {
+                    showPackagePicker = false
+                    guard AppModel.isSupportedInstallPackage($0) else {
+                        model.errorMessage = L10n.string(
+                            "error.select_supported_install_package"
+                        )
                         return
                     }
-                    Task {
-                        selectedPackageURL = url
-                        if let result = await model.inspectAPK(url: url) {
-                            inspection = result
-                        }
-                    }
-                case .failure(let error):
-                    model.errorMessage = UserFacingFailure.message(
-                        .selectInstallPackage,
-                        underlying: error
-                    )
+                    selectInstallPackage($0)
+                } onCancel: {
+                    showPackagePicker = false
                 }
+                .ignoresSafeArea()
             }
-            .sheet(item: $inspection) { value in
+            .sheet(item: $inspection, onDismiss: {
+                if !isInstallingSelectedPackage {
+                    cleanupSelectedPackage()
+                }
+            }) { value in
                 APKInspectionView(inspection: value) {
-                    guard let url = selectedPackageURL else { return }
-                    inspection = nil
-                    Task {
-                        if await model.installAPK(url: url) {
-                            await model.loadApplications()
-                        }
-                    }
+                    installSelectedPackage()
                 }
             }
             .sheet(item: $exportItem, onDismiss: cleanupExport) { item in
@@ -175,6 +173,14 @@ struct ApplicationsView: View {
             } message: {
                 Text("text.this_action_cannot_be_undone")
             }
+            .animation(
+                .easeInOut(duration: 0.18),
+                value: isPreparingInstallPackage
+            )
+            .animation(
+                .easeInOut(duration: 0.18),
+                value: isInstallingSelectedPackage
+            )
         }
     }
 
@@ -234,8 +240,77 @@ struct ApplicationsView: View {
         destructiveAction?.1 == .uninstall ? "text.uninstall_this_app" : "text.clear_all_app_data"
     }
 
-    private func isPackageURL(_ url: URL) -> Bool {
-        ["apk", "apks", "xapk", "apkm"].contains(url.pathExtension.lowercased())
+    private var operationBar: some View {
+        TVADBPanel {
+            HStack(spacing: 12) {
+                if let progress = model.progress {
+                    ProgressView(value: progress)
+                        .frame(width: 46)
+                } else {
+                    ProgressView()
+                }
+                Text(model.operationText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+
+    private func selectInstallPackage(_ sourceURL: URL) {
+        guard !isPreparingInstallPackage,
+              !isInstallingSelectedPackage else {
+            return
+        }
+        cleanupSelectedPackage()
+        isPreparingInstallPackage = true
+        Task {
+            defer {
+                isPreparingInstallPackage = false
+            }
+            guard let stagedURL = await model.prepareInstallPackage(
+                from: sourceURL
+            ) else {
+                return
+            }
+            selectedPackageURL = stagedURL
+            guard let result = await model.inspectAPK(url: stagedURL) else {
+                cleanupSelectedPackage()
+                return
+            }
+            inspection = result
+        }
+    }
+
+    private func installSelectedPackage() {
+        guard let url = selectedPackageURL else { return }
+        isInstallingSelectedPackage = true
+        inspection = nil
+        Task {
+            if await model.installAPK(url: url) {
+                await model.loadApplications()
+            }
+            cleanupSelectedPackage()
+            isInstallingSelectedPackage = false
+        }
+    }
+
+    private func cleanupSelectedPackage() {
+        guard let url = selectedPackageURL else { return }
+        AppModel.cleanupPreparedInstallPackage(url)
+        selectedPackageURL = nil
+    }
+
+    private var installPackageOperationText: String {
+        if !model.operationText.isEmpty {
+            return model.operationText
+        }
+        return isInstallingSelectedPackage
+            ? L10n.string("text.installing_apk")
+            : L10n.string("text.preparing_install_package")
     }
 
     @ViewBuilder

@@ -4,6 +4,10 @@ import UIKit
 
 @MainActor
 final class AppModel: ObservableObject {
+    private enum InstallPackagePreparationError: Error {
+        case invalidPackage
+    }
+
     enum ConnectionState: Equatable {
         case disconnected
         case connecting
@@ -79,6 +83,14 @@ final class AppModel: ObservableObject {
         self.installHistory = installHistory
         ADBCommandService.cleanupStaleScreenshotTemporaryDirectories()
         ADBCommandService.cleanupStaleRecordingCache()
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains(
+            "-TVADBSimulateConnectedDevice"
+        ) {
+            connectionState = .connected("Simulator Test Device")
+            applicationListLoadedForDevice = true
+        }
+#endif
     }
 
     func connect(_ device: SavedDevice) async {
@@ -491,6 +503,14 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func installAPK(url: URL) async -> Bool {
+        guard !isBusy else {
+            errorMessage = L10n.string("error.operation_in_progress")
+            return false
+        }
+        guard Self.isSupportedInstallPackage(url) else {
+            errorMessage = L10n.string("error.select_supported_install_package")
+            return false
+        }
         var installed = false
         let installingText = String(
             format: L10n.string("text.installing_value"),
@@ -507,7 +527,7 @@ final class AppModel: ObservableObject {
                 let result: String
                 var installedVersionName: String?
                 if fileExtension == "apk" {
-                    installedVersionName = try? APKInspector.inspect(
+                    installedVersionName = try APKInspector.inspect(
                         data: data,
                         filename: url.lastPathComponent
                     ).versionName
@@ -570,6 +590,77 @@ final class AppModel: ObservableObject {
             }
         }
         return installed
+    }
+
+    nonisolated static func isSupportedInstallPackage(_ url: URL) -> Bool {
+        switch url.pathExtension.lowercased() {
+        case "apk", "apks", "xapk", "apkm":
+            true
+        default:
+            false
+        }
+    }
+
+    func prepareInstallPackage(from sourceURL: URL) async -> URL? {
+        guard !isBusy else {
+            errorMessage = L10n.string("error.operation_in_progress")
+            return nil
+        }
+        guard Self.isSupportedInstallPackage(sourceURL) else {
+            errorMessage = L10n.string(
+                "error.select_supported_install_package"
+            )
+            return nil
+        }
+
+        errorMessage = nil
+        isBusy = true
+        operationText = L10n.string("text.preparing_install_package")
+        defer {
+            isBusy = false
+            operationText = ""
+        }
+
+        let didAccess = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let stagedURL = try await Self.stageImportedFile(
+                sourceURL,
+                directoryPrefix: "TVADB-Install"
+            )
+            do {
+                try Self.validateInstallPackageFile(at: stagedURL)
+                return stagedURL
+            } catch {
+                Self.cleanupPreparedInstallPackage(stagedURL)
+                throw error
+            }
+        } catch is InstallPackagePreparationError {
+            errorMessage = UserFacingFailure.text(.installInvalidPackage)
+            return nil
+        } catch {
+            errorMessage = UserFacingFailure.message(
+                .selectInstallPackage,
+                underlying: error
+            )
+            return nil
+        }
+    }
+
+    nonisolated static func cleanupPreparedInstallPackage(_ url: URL) {
+        let directory = url.deletingLastPathComponent().standardizedFileURL
+        let temporaryDirectory = FileManager.default.temporaryDirectory
+            .standardizedFileURL
+        guard directory.deletingLastPathComponent() == temporaryDirectory,
+              directory.lastPathComponent.hasPrefix("TVADB-Install-") else {
+            return
+        }
+        try? FileManager.default.removeItem(at: directory)
     }
 
     private func applicationFailure(for action: ApplicationAction) -> UserFacingFailure.Operation {
@@ -722,7 +813,16 @@ final class AppModel: ObservableObject {
     }
 
     func inspectAPK(url: URL) async -> APKInspection? {
-        guard !isBusy else { return nil }
+        guard !isBusy else {
+            errorMessage = L10n.string("error.operation_in_progress")
+            return nil
+        }
+        guard Self.isSupportedInstallPackage(url) else {
+            errorMessage = L10n.string(
+                "error.select_supported_install_package"
+            )
+            return nil
+        }
         errorMessage = nil
         isBusy = true
         operationText = L10n.string("text.inspecting_apk")
@@ -733,28 +833,32 @@ final class AppModel: ObservableObject {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: url, options: [.mappedIfSafe])
-            }.value
             let extensionName = url.pathExtension.lowercased()
-            let apkData: Data
-            if extensionName == "apk" {
-                apkData = data
-            } else if ["apks", "xapk", "apkm"].contains(extensionName) {
-                let package = try ZipArchiveReader.extractPackage(
-                    from: data,
-                    fileExtension: extensionName
+            let filename = url.lastPathComponent
+            return try await Task.detached(priority: .userInitiated) {
+                let data = try Data(
+                    contentsOf: url,
+                    options: [.mappedIfSafe]
                 )
-                apkData = package.apkEntries.first(where: {
-                    $0.name.lowercased() == "base.apk"
-                })?.data ?? package.apkEntries.first?.data ?? Data()
-            } else {
-                throw ADBClientError.remoteFailure(String(
-                    format: L10n.string("text.unsupported_package_format_value"),
-                    extensionName
-                ))
-            }
-            return try APKInspector.inspect(data: apkData, filename: url.lastPathComponent)
+                let apkData: Data
+                if extensionName == "apk" {
+                    apkData = data
+                } else if ["apks", "xapk", "apkm"].contains(extensionName) {
+                    let package = try ZipArchiveReader.extractPackage(
+                        from: data,
+                        fileExtension: extensionName
+                    )
+                    apkData = package.apkEntries.first(where: {
+                        $0.name.lowercased() == "base.apk"
+                    })?.data ?? package.apkEntries.first?.data ?? Data()
+                } else {
+                    throw InstallPackagePreparationError.invalidPackage
+                }
+                return try APKInspector.inspect(
+                    data: apkData,
+                    filename: filename
+                )
+            }.value
         } catch {
             errorMessage = UserFacingFailure.message(.inspectAPK, underlying: error)
             return nil
@@ -1604,10 +1708,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private nonisolated static func stageImportedFile(_ sourceURL: URL) async throws -> URL {
+    private nonisolated static func stageImportedFile(
+        _ sourceURL: URL,
+        directoryPrefix: String = "TVADB-Upload"
+    ) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("TVADB-Upload-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent(
+                    "\(directoryPrefix)-\(UUID().uuidString)",
+                    isDirectory: true
+                )
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let filename = sourceURL.lastPathComponent.isEmpty ? "upload.bin" : sourceURL.lastPathComponent
             let destination = directory.appendingPathComponent(filename)
@@ -1619,6 +1729,28 @@ final class AppModel: ObservableObject {
                 throw error
             }
         }.value
+    }
+
+    private nonisolated static func validateInstallPackageFile(
+        at url: URL
+    ) throws {
+        let values = try url.resourceValues(forKeys: [
+            .isDirectoryKey,
+            .fileSizeKey
+        ])
+        guard values.isDirectory != true,
+              (values.fileSize ?? 0) > 0 else {
+            throw InstallPackagePreparationError.invalidPackage
+        }
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let signature = try handle.read(upToCount: 4) ?? Data()
+        guard signature.count == 4,
+              signature[signature.startIndex] == 0x50,
+              signature[signature.startIndex + 1] == 0x4B else {
+            throw InstallPackagePreparationError.invalidPackage
+        }
     }
 
     private func installPendingPackageIfPossible() async {

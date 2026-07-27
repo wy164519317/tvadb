@@ -29,8 +29,9 @@ struct FileBrowserView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isEditing = false
-    @State private var importPurpose: ImportPurpose = .upload
     @State private var showImporter = false
+    @State private var showUploadPicker = false
+    @State private var showInstallPackagePicker = false
     @State private var showNewFolder = false
     @State private var newFolderName = ""
     @State private var renameTarget: RemoteFile?
@@ -44,6 +45,7 @@ struct FileBrowserView: View {
     @State private var selection: Set<String> = []
     @State private var localDirectory = LocalFilePane.rootDirectory
     @State private var localRefreshID = 0
+    @State private var isInstallingImportedPackage = false
 
     var body: some View {
         NavigationStack {
@@ -105,42 +107,61 @@ struct FileBrowserView: View {
                     .padding(.bottom, 6)
                 }
             }
+            .overlay {
+                if isInstallingImportedPackage {
+                    TVADBBlockingProgressOverlay(
+                        message: installPackageOperationText,
+                        progress: model.progress
+                    )
+                }
+            }
             .refreshable { await model.refresh() }
             .fileImporter(
                 isPresented: $showImporter,
-                // Real-device Files providers frequently classify APK files as
-                // public.item/public.data instead of our declared custom UTI.
-                allowedContentTypes: importerContentTypes,
-                allowsMultipleSelection: importPurpose == .upload
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
-                    switch importPurpose {
-                    case .upload:
-                        Task { await model.upload(urls: urls) }
-                    case .install:
-                        guard let url = urls.first, isPackageURL(url) else {
-                            model.errorMessage = L10n.string("error.select_supported_install_package")
-                            return
-                        }
-                        Task { await model.installAPK(url: url) }
-                    case .syncToTV:
-                        guard let directory = urls.first else { return }
-                        Task {
-                            await model
-                                .synchronizeLocalDirectoryToTV(
-                                    directory
-                                )
-                        }
+                    guard let directory = urls.first else { return }
+                    Task {
+                        await model.synchronizeLocalDirectoryToTV(directory)
                     }
                 case .failure(let error):
-                    let failure: UserFacingFailure.Operation = importPurpose == .upload
-                        ? .selectUploadFile
-                        : importPurpose == .install
-                            ? .selectInstallPackage
-                            : .syncDirectory
-                    model.errorMessage = UserFacingFailure.message(failure, underlying: error)
+                    model.errorMessage = UserFacingFailure.message(
+                        .syncDirectory,
+                        underlying: error
+                    )
                 }
+            }
+            .fullScreenCover(isPresented: $showInstallPackagePicker) {
+                TVADBInstallPackagePicker {
+                    showInstallPackagePicker = false
+                    guard AppModel.isSupportedInstallPackage($0) else {
+                        model.errorMessage = L10n.string(
+                            "error.select_supported_install_package"
+                        )
+                        return
+                    }
+                    installImportedPackage($0)
+                } onCancel: {
+                    showInstallPackagePicker = false
+                }
+                .ignoresSafeArea()
+            }
+            .fullScreenCover(isPresented: $showUploadPicker) {
+                TVADBFileImportPicker(
+                    contentTypes: [.item, .folder],
+                    allowsMultipleSelection: true,
+                    onPick: { urls in
+                        showUploadPicker = false
+                        Task { await model.upload(urls: urls) }
+                    },
+                    onCancel: {
+                        showUploadPicker = false
+                    }
+                )
+                .ignoresSafeArea()
             }
             .sheet(item: $exportItem, onDismiss: cleanupExportItem) { item in
                 FileExportPicker(url: item.url)
@@ -195,9 +216,7 @@ struct FileBrowserView: View {
                     upload: { url in
                         Task { await model.upload(url: url) }
                     },
-                    install: { url in
-                        Task { await model.installAPK(url: url) }
-                    }
+                    install: installImportedPackage
                 )
                 .frame(minWidth: 310, idealWidth: 370, maxWidth: 430)
 
@@ -653,17 +672,39 @@ struct FileBrowserView: View {
     }
 
     private func presentImporter(_ purpose: ImportPurpose) {
-        importPurpose = purpose
-        showImporter = true
+        switch purpose {
+        case .install:
+            showInstallPackagePicker = true
+        case .upload:
+            showUploadPicker = true
+        case .syncToTV:
+            showImporter = true
+        }
     }
 
-    private var importerContentTypes: [UTType] {
-        switch importPurpose {
-        case .syncToTV:
-            [.folder]
-        case .upload, .install:
-            [.item, .folder]
+    private func installImportedPackage(_ sourceURL: URL) {
+        guard !isInstallingImportedPackage else { return }
+        isInstallingImportedPackage = true
+        Task {
+            defer {
+                isInstallingImportedPackage = false
+            }
+            guard let stagedURL = await model.prepareInstallPackage(
+                from: sourceURL
+            ) else {
+                return
+            }
+            defer {
+                AppModel.cleanupPreparedInstallPackage(stagedURL)
+            }
+            _ = await model.installAPK(url: stagedURL)
         }
+    }
+
+    private var installPackageOperationText: String {
+        model.operationText.isEmpty
+            ? L10n.string("text.preparing_install_package")
+            : model.operationText
     }
 }
 
@@ -724,17 +765,19 @@ private struct LocalFilePane: View {
         }
         .background(Color(.secondarySystemGroupedBackground))
         .task(id: "\(currentDirectory.path)|\(refreshID)") { load() }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [.item, .folder],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                importItems(urls)
-            case .failure(let error):
-                errorMessage = UserFacingFailure.message(.selectFile, underlying: error)
-            }
+        .fullScreenCover(isPresented: $showImporter) {
+            TVADBFileImportPicker(
+                contentTypes: [.item, .folder],
+                allowsMultipleSelection: true,
+                onPick: { urls in
+                    showImporter = false
+                    importItems(urls)
+                },
+                onCancel: {
+                    showImporter = false
+                }
+            )
+            .ignoresSafeArea()
         }
         .alert("text.new_local_folder", isPresented: $showNewFolder) {
             TextField("text.folder_name", text: $newFolderName)

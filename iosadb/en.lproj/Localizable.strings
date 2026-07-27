@@ -414,6 +414,7 @@
 "error.select_upload_file" = "Could not select files to upload";
 "error.select_install_package" = "Could not select the installation package";
 "error.select_supported_install_package" = "Choose an APK, APKS, XAPK, or APKM package";
+"error.operation_in_progress" = "Please wait for the current operation to finish";
 "error.save_downloaded_file" = "Could not save the downloaded file";
 "error.select_file" = "Could not select the file";
 "error.read_local_files" = "Could not load local files";
@@ -615,6 +616,8 @@
 "text.prepare_download_chunk" = "Prepare download chunk";
 "text.prepare_upload" = "Prepare upload";
 "text.preparing_upload" = "Preparing upload…";
+"text.preparing_install_package" = "Reading installation package…";
+"text.installing_apk" = "Installing APK…";
 "text.processing_value" = "Processing %@…";
 "text.received_an_empty_tcp_packet" = "Received an empty TCP packet";
 "text.received_data_for_a_different_adb_stream" = "Received data for a different ADB stream";
