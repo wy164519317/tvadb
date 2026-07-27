@@ -207,7 +207,12 @@ actor ADBClient {
         disconnect()
         let newTransport = try ADBTCPTransport(host: host, port: port)
         transport = newTransport
-        newTransport.startTimeout(after: timeout)
+        let authorizationDeadline = Date().addingTimeInterval(timeout)
+        // This direct connection is only an authorization accelerator. Some
+        // vendor adbd builds accept TCP but never answer the first AUTH
+        // exchange. Do not let that consume the entire user-facing
+        // authorization window before the embedded AOSP client can retry.
+        newTransport.startTimeout(after: min(timeout, 5))
         defer { newTransport.cancelTimeout() }
 
         do {
@@ -241,6 +246,17 @@ actor ADBClient {
                             await authorizationRequested()
                             sentPublicKey = true
                         }
+                        // Once the public key has been sent, the connection is
+                        // legitimately waiting for the person at the TV. Give
+                        // that confirmation dialog the rest of the original
+                        // 60-second window instead of the five-second
+                        // pre-authorization handshake limit.
+                        newTransport.startTimeout(
+                            after: max(
+                                1,
+                                authorizationDeadline.timeIntervalSinceNow
+                            )
+                        )
                         try await send(ADBPacket(command: .auth, argument0: 3, payload: publicKey))
                     }
 
