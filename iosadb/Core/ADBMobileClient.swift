@@ -617,17 +617,6 @@ actor ADBMobileClient {
         try await runForCurrentDevice(["ls", remotePath]).text
     }
 
-    func install(localURLs: [URL], replace: Bool = true) async throws -> String {
-        guard !localURLs.isEmpty else {
-            throw ADBClientError.remoteFailure(L10n.string("text.no_installable_apk_was_found"))
-        }
-        var arguments = localURLs.count == 1 ? ["install"] : ["install-multiple"]
-        if replace { arguments.append("-r") }
-        arguments.append(contentsOf: localURLs.map(\.path))
-        let result = try await runForCurrentDevice(arguments)
-        return result.text.isEmpty ? "Success" : result.text
-    }
-
     func reboot(target: String = "") async throws {
         var arguments = ["reboot"]
         if !target.isEmpty { arguments.append(target) }

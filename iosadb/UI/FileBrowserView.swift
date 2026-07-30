@@ -45,6 +45,9 @@ struct FileBrowserView: View {
     @State private var selection: Set<String> = []
     @State private var localDirectory = LocalFilePane.rootDirectory
     @State private var localRefreshID = 0
+    @State private var selectedInstallPackageURL: URL?
+    @State private var installPackageInspection: APKInspection?
+    @State private var isPreparingInstallPackage = false
     @State private var isInstallingImportedPackage = false
 
     var body: some View {
@@ -108,7 +111,7 @@ struct FileBrowserView: View {
                 }
             }
             .overlay {
-                if isInstallingImportedPackage {
+                if isPreparingInstallPackage || isInstallingImportedPackage {
                     TVADBBlockingProgressOverlay(
                         message: installPackageOperationText,
                         progress: model.progress
@@ -143,7 +146,7 @@ struct FileBrowserView: View {
                         )
                         return
                     }
-                    installImportedPackage($0)
+                    selectInstallPackage($0)
                 } onCancel: {
                     showInstallPackagePicker = false
                 }
@@ -162,6 +165,15 @@ struct FileBrowserView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .sheet(item: $installPackageInspection, onDismiss: {
+                if !isInstallingImportedPackage {
+                    cleanupSelectedInstallPackage()
+                }
+            }) { inspection in
+                APKInspectionView(inspection: inspection) {
+                    installSelectedPackage()
+                }
             }
             .sheet(item: $exportItem, onDismiss: cleanupExportItem) { item in
                 FileExportPicker(url: item.url)
@@ -216,7 +228,7 @@ struct FileBrowserView: View {
                     upload: { url in
                         Task { await model.upload(url: url) }
                     },
-                    install: installImportedPackage
+                    install: selectInstallPackage
                 )
                 .frame(minWidth: 310, idealWidth: 370, maxWidth: 430)
 
@@ -682,29 +694,55 @@ struct FileBrowserView: View {
         }
     }
 
-    private func installImportedPackage(_ sourceURL: URL) {
-        guard !isInstallingImportedPackage else { return }
-        isInstallingImportedPackage = true
+    private func selectInstallPackage(_ sourceURL: URL) {
+        guard !isPreparingInstallPackage,
+              !isInstallingImportedPackage else {
+            return
+        }
+        cleanupSelectedInstallPackage()
+        isPreparingInstallPackage = true
         Task {
             defer {
-                isInstallingImportedPackage = false
+                isPreparingInstallPackage = false
             }
             guard let stagedURL = await model.prepareInstallPackage(
                 from: sourceURL
             ) else {
                 return
             }
-            defer {
-                AppModel.cleanupPreparedInstallPackage(stagedURL)
+            selectedInstallPackageURL = stagedURL
+            guard let inspection = await model.inspectAPK(url: stagedURL) else {
+                cleanupSelectedInstallPackage()
+                return
             }
-            _ = await model.installAPK(url: stagedURL)
+            installPackageInspection = inspection
         }
     }
 
+    private func installSelectedPackage() {
+        guard let url = selectedInstallPackageURL else { return }
+        isInstallingImportedPackage = true
+        installPackageInspection = nil
+        Task {
+            _ = await model.installAPK(url: url)
+            cleanupSelectedInstallPackage()
+            isInstallingImportedPackage = false
+        }
+    }
+
+    private func cleanupSelectedInstallPackage() {
+        guard let url = selectedInstallPackageURL else { return }
+        AppModel.cleanupPreparedInstallPackage(url)
+        selectedInstallPackageURL = nil
+    }
+
     private var installPackageOperationText: String {
-        model.operationText.isEmpty
-            ? L10n.string("text.preparing_install_package")
-            : model.operationText
+        if !model.operationText.isEmpty {
+            return model.operationText
+        }
+        return isInstallingImportedPackage
+            ? L10n.string("text.installing_apk")
+            : L10n.string("text.preparing_install_package")
     }
 }
 

@@ -156,6 +156,7 @@
 "error.install_apk.test_only" = "安装失败：这是仅供测试的 APK";
 "error.install_apk.already_exists" = "安装失败：应用已存在且无法覆盖安装";
 "error.install_apk.invalid_package" = "安装失败：安装包无效、损坏或无法解析";
+"error.install_apk.verification_failed" = "安装失败：电视未能确认应用已正确安装";
 "error.read_app_list" = "读取应用列表失败";
 "error.inspect_apk" = "解析 APK 失败";
 "error.export_apk" = "导出 APK 失败";

@@ -405,19 +405,27 @@ actor ADBFileService {
     func installAPK(
         data: Data,
         filename: String,
+        packageName: String,
+        packageABIs: [String],
         replace: Bool,
         progress: @escaping @Sendable (Double) async -> Void
     ) async throws -> String {
         await progress(0)
+        try await validateAPKCompatibility(packageABIs)
         let localURL = try temporaryFile(data: data, preferredName: filename)
         defer { try? FileManager.default.removeItem(at: localURL.deletingLastPathComponent()) }
-        let output = try await client.install(localURLs: [localURL], replace: replace)
+        let output = try await installStagedAPKs(
+            localURLs: [localURL],
+            replace: replace
+        )
+        try await verifyInstalledPackage(packageName)
         await progress(1)
         return output
     }
 
     func installAPKSet(
         package: APKPackageArchive,
+        expectedPackageName: String?,
         replace: Bool,
         progress: @escaping @Sendable (Double) async -> Void
     ) async throws -> String {
@@ -436,7 +444,13 @@ actor ADBFileService {
             await progress(Double(index + 1) / total * 0.15)
         }
 
-        let output = try await client.install(localURLs: urls, replace: replace)
+        let output = try await installStagedAPKs(
+            localURLs: urls,
+            replace: replace
+        )
+        if let expectedPackageName, !expectedPackageName.isEmpty {
+            try await verifyInstalledPackage(expectedPackageName)
+        }
         await progress(package.obbEntries.isEmpty ? 1 : 0.55)
 
         for (index, entry) in package.obbEntries.enumerated() {
@@ -466,6 +480,106 @@ actor ADBFileService {
             format: L10n.string("text.deployed_value_obb_files"),
             package.obbEntries.count
         )
+    }
+
+    /// The embedded ADB client's `install` command writes package-manager
+    /// failures to process stderr instead of its returned output buffer on
+    /// some devices. Stage the APKs and execute `pm` through the shell
+    /// protocol so Success/Failure is returned to Swift reliably.
+    private func installStagedAPKs(
+        localURLs: [URL],
+        replace: Bool
+    ) async throws -> String {
+        guard !localURLs.isEmpty else {
+            throw ADBClientError.remoteFailure(
+                L10n.string("text.no_installable_apk_was_found")
+            )
+        }
+
+        let transferID = UUID().uuidString.lowercased()
+        let remoteURLs = localURLs.enumerated().map { index, _ in
+            "/data/local/tmp/tvadb-install-\(transferID)-\(index).apk"
+        }
+
+        do {
+            for (localURL, remoteURL) in zip(localURLs, remoteURLs) {
+                try Task.checkCancellation()
+                _ = try await client.push(
+                    localURL: localURL,
+                    remotePath: remoteURL
+                )
+            }
+
+            try Task.checkCancellation()
+            var arguments = localURLs.count == 1
+                ? ["pm", "install"]
+                : ["pm", "install-multiple"]
+            if replace {
+                arguments.append("-r")
+            }
+            arguments.append(contentsOf: remoteURLs.map(\.adbShellQuoted))
+            let output = try await client.shell(
+                arguments.joined(separator: " ") + " 2>&1"
+            )
+            try validatePackageManagerInstallOutput(output)
+            await removeRemoteInstallFiles(remoteURLs)
+            return output.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            await removeRemoteInstallFiles(remoteURLs)
+            throw error
+        }
+    }
+
+    private func validatePackageManagerInstallOutput(_ output: String) throws {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = trimmed.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard lines.contains("Success") else {
+            let reason = trimmed.isEmpty
+                ? "TVADB_INSTALL_VERIFICATION_FAILED"
+                : trimmed
+            throw ADBClientError.remoteFailure(reason)
+        }
+    }
+
+    private func validateAPKCompatibility(_ packageABIs: [String]) async throws {
+        guard !packageABIs.isEmpty else { return }
+        let configuration = try await deviceSplitConfiguration()
+        let normalizedPackageABIs = Set(packageABIs.map(normalizedSplitName))
+        guard !normalizedPackageABIs.isDisjoint(
+            with: Set(configuration.supportedABIs)
+        ) else {
+            throw ADBClientError.remoteFailure(
+                "INSTALL_FAILED_NO_MATCHING_ABIS"
+            )
+        }
+    }
+
+    private func verifyInstalledPackage(_ packageName: String) async throws {
+        guard !packageName.isEmpty else {
+            throw ADBClientError.remoteFailure(
+                "TVADB_INSTALL_VERIFICATION_FAILED"
+            )
+        }
+        let output = try await client.shell(
+            "pm path \(packageName.adbShellQuoted) 2>&1"
+        )
+        let installed = output.split(whereSeparator: \.isNewline).contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .hasPrefix("package:")
+        }
+        guard installed else {
+            throw ADBClientError.remoteFailure(
+                "TVADB_INSTALL_VERIFICATION_FAILED"
+            )
+        }
+    }
+
+    private func removeRemoteInstallFiles(_ remoteURLs: [String]) async {
+        guard !remoteURLs.isEmpty else { return }
+        let paths = remoteURLs.map(\.adbShellQuoted).joined(separator: " ")
+        _ = try? await client.shell("rm -f -- \(paths) 2>/dev/null")
     }
 
     private func temporaryFile(data: Data, preferredName: String) throws -> URL {

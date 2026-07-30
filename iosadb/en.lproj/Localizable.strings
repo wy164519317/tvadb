@@ -386,6 +386,7 @@
 "error.install_apk.test_only" = "Installation failed: this APK is marked as test-only";
 "error.install_apk.already_exists" = "Installation failed: the app already exists and cannot be replaced";
 "error.install_apk.invalid_package" = "Installation failed: the package is invalid, damaged, or cannot be parsed";
+"error.install_apk.verification_failed" = "Installation failed: the TV could not confirm that the app was installed correctly";
 "error.read_app_list" = "Could not load the app list";
 "error.inspect_apk" = "Could not inspect the APK";
 "error.export_apk" = "APK export failed";

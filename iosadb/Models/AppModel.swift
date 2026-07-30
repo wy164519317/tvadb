@@ -527,13 +527,16 @@ final class AppModel: ObservableObject {
                 let result: String
                 var installedVersionName: String?
                 if fileExtension == "apk" {
-                    installedVersionName = try APKInspector.inspect(
+                    let inspection = try APKInspector.inspect(
                         data: data,
                         filename: url.lastPathComponent
-                    ).versionName
+                    )
+                    installedVersionName = inspection.versionName
                     result = try await self.filesService.installAPK(
                         data: data,
                         filename: url.lastPathComponent,
+                        packageName: inspection.packageName,
+                        packageABIs: inspection.abis,
                         replace: TVADBPreferences.replaceExistingApps
                     ) { value in
                         await MainActor.run { self.progress = value }
@@ -543,16 +546,21 @@ final class AppModel: ObservableObject {
                         from: data,
                         fileExtension: fileExtension
                     )
+                    var expectedPackageName = package.packageName
                     if let baseEntry = package.apkEntries.first(where: {
                         $0.name.lowercased() == "base.apk"
                     }) ?? package.apkEntries.first {
-                        installedVersionName = try? APKInspector.inspect(
+                        let inspection = try? APKInspector.inspect(
                             data: baseEntry.data,
                             filename: baseEntry.name
-                        ).versionName
+                        )
+                        installedVersionName = inspection?.versionName
+                        expectedPackageName = inspection?.packageName
+                            ?? expectedPackageName
                     }
                     result = try await self.filesService.installAPKSet(
                         package: package,
+                        expectedPackageName: expectedPackageName,
                         replace: TVADBPreferences.replaceExistingApps
                     ) { value in
                         await MainActor.run { self.progress = value }

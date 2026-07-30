@@ -315,6 +315,7 @@ enum UserFacingFailure {
         case installTestOnly = "error.install_apk.test_only"
         case installAlreadyExists = "error.install_apk.already_exists"
         case installInvalidPackage = "error.install_apk.invalid_package"
+        case installVerificationFailed = "error.install_apk.verification_failed"
         case readAppList = "error.read_app_list"
         case inspectAPK = "error.inspect_apk"
         case exportAPK = "error.export_apk"
@@ -444,6 +445,9 @@ enum UserFacingFailure {
                 || details.contains("INSTALL_PARSE_FAILED")
                 || details.contains("INVALID APK") {
                 return text(.installInvalidPackage)
+            }
+            if details.contains("TVADB_INSTALL_VERIFICATION_FAILED") {
+                return text(.installVerificationFailed)
             }
         case .uploadFile:
             if details.contains("NO SPACE LEFT")

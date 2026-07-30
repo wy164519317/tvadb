@@ -351,7 +351,7 @@ struct ApplicationsView: View {
     }
 }
 
-private struct APKInspectionView: View {
+struct APKInspectionView: View {
     @Environment(\.dismiss) private var dismiss
     let inspection: APKInspection
     let install: () -> Void
